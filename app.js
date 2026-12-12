@@ -4,14 +4,12 @@
   const { Game } = UTTT;
   const $ = id => document.getElementById(id);
   const MARK = { 1: 'X', 2: 'O' };
-  const PEER_PREFIX = 'sugi-uttt-';
   const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-  const PEERJS_URL = 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';
 
   const S = {
     mode: null, game: new Game(),
     level: 'medium', human: 1, thinking: false, aiToken: 0,
-    online: null, // { peer, conn, host, code, gameNo, me, wantRematch, theyRematch, connected }
+    online: null, // see the Online section
   };
 
   // ---------- Board ----------
@@ -44,7 +42,7 @@
     const g = S.game;
     if (g.winner || S.thinking) return false;
     if (S.mode === 'ai') return g.turn === S.human;
-    if (S.mode === 'online') return !!(S.online && S.online.connected && g.turn === S.online.me);
+    if (S.mode === 'online') { const o = S.online; return !!(o && o.synced && o.theirs && !o.kicked && g.turn === o.me); }
     return true;
   }
 
@@ -68,6 +66,7 @@
       mk.textContent = st === 1 || st === 2 ? MARK[st] : '';
     }
     boardEl.classList.toggle('over', !!g.winner);
+    boardEl.classList.toggle('waiting', S.mode === 'online' && !!S.online && (!S.online.synced || !S.online.theirs));
     renderStatus();
   }
 
@@ -87,16 +86,21 @@
     } else if (S.mode === 'online') {
       const o = S.online;
       if (o.me === 1) { p1 = 'You'; p2 = 'Friend'; } else { p1 = 'Friend'; p2 = 'You'; }
-      if (!o.connected) text = o.everConnected ? 'Your friend left' : 'Connecting…';
+      const away = o.theirs && !friendHere(o) ? ' · friend is away' : '';
+      if (o.kicked) text = 'You joined this game on another device';
+      else if (!o.synced) text = o.slow ? 'Still connecting… check your internet' : 'Connecting…';
+      else if (!o.theirs) text = 'Waiting for your friend…';
       else if (g.winner === 3) text = "It's a draw";
       else if (g.winner) text = g.winner === o.me ? 'You win! 🎉' : 'Your friend wins';
-      else text = g.turn === o.me ? `Your turn${anywhere}` : "Friend's turn";
-      if (o.connected && g.winner) {
-        if (o.theyRematch && !o.wantRematch) text += ' · friend wants a rematch';
-        else if (o.wantRematch) text += ' · waiting for friend';
+      else text = (g.turn === o.me ? `Your turn${anywhere}` : "Friend's turn") + away;
+      if (o.theirs && g.winner) {
+        if (o.theirs.again && !o.mine.again) text += ' · friend wants a rematch';
+        else if (o.mine.again) text += ' · waiting for friend';
       }
+      if (!o.connected && o.synced) text += ' · reconnecting…';
     }
     $('status').innerHTML = text;
+    $('invite').hidden = !(S.mode === 'online' && S.online && S.online.synced && !S.online.theirs);
     $('players').innerHTML =
       `<span class="chip x${!g.winner && g.turn === 1 ? ' turn' : ''}">X <span>${p1}</span></span>` +
       `<span class="chip o${!g.winner && g.turn === 2 ? ' turn' : ''}">O <span>${p2}</span></span>`;
@@ -106,8 +110,8 @@
     const again = $('again');
     if (S.mode === 'online') {
       again.textContent = 'Rematch';
-      again.hidden = !g.winner;
-      again.disabled = !S.online.connected || S.online.wantRematch;
+      again.hidden = !g.winner || !S.online.theirs;
+      again.disabled = !!(S.online.mine && S.online.mine.again);
     } else {
       again.textContent = 'New game';
       again.hidden = false;
@@ -119,9 +123,8 @@
   // ---------- Moves ----------
   function humanMove(m) {
     if (!canHumanMove() || !S.game.isLegal(m)) return;
-    const n = S.game.moves.length;
     S.game.play(m);
-    if (S.mode === 'online') send({ t: 'move', n, m });
+    if (S.mode === 'online') publishMove();
     render();
     maybeAI();
   }
@@ -233,179 +236,201 @@
     if (st.human) { S.human = st.human; document.querySelectorAll('#side button').forEach(b => b.classList.toggle('on', +b.dataset.v === st.human)); }
   } catch (_) {}
 
-  // ---------- Online (peer-to-peer over WebRTC via PeerJS) ----------
-  let peerLib = null;
-  function loadPeer() {
-    if (peerLib) return peerLib;
-    peerLib = new Promise((resolve, reject) => {
+  // ---------- Online ----------
+  // No game server of our own. Both players connect to public MQTT brokers over secure
+  // WebSockets (works on any network, phones included) and each keeps one retained
+  // record on the broker: { id, v, game, moves, again }. A player only ever writes their
+  // own record, the game is derived from both, so either player can leave, reload or
+  // lose signal and pick up where they were. Two brokers are used at once for redundancy.
+  const BROKERS = window.UTTT_BROKERS || ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
+  const TOPIC_ROOT = 'sugigames/uttt/v1/';
+  const EXPIRY_S = 3 * 24 * 3600;      // rooms vanish from the brokers after 3 days
+  const SEEN_EVERY = 10000, AWAY_AFTER = 35000;
+  const SYNC_WAIT = 2500;              // time to collect retained records after subscribing
+
+  let mqttLib = null;
+  function loadMqtt() {
+    if (window.mqtt) return Promise.resolve(window.mqtt);
+    if (mqttLib) return mqttLib;
+    mqttLib = new Promise((resolve, reject) => {
       const s = document.createElement('script');
-      s.src = PEERJS_URL;
-      s.onload = () => resolve(window.Peer);
-      s.onerror = () => { peerLib = null; reject(new Error('Could not load the online library. Check your connection.')); };
+      s.src = 'vendor/mqtt.min.js';
+      s.onload = () => resolve(window.mqtt);
+      s.onerror = () => { mqttLib = null; reject(new Error('Could not load online play. Check your connection.')); };
       document.head.appendChild(s);
     });
-    return peerLib;
+    return mqttLib;
   }
   const randomCode = () => Array.from({ length: 5 }, () => CODE_CHARS[(Math.random() * CODE_CHARS.length) | 0]).join('');
+  const randomId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
   const onlineError = msg => { $('online-error').textContent = msg || ''; };
   const roleFor = (host, gameNo) => ((gameNo % 2 === 0) === host ? 1 : 2); // host is X in even games
+  const other = role => (role === 'host' ? 'guest' : 'host');
+  const seatKey = code => 'uttt-seat-' + code;
+  function loadSeat(code) { try { return JSON.parse(localStorage.getItem(seatKey(code))); } catch (_) { return null; } }
+  function saveSeat(o) { try { localStorage.setItem(seatKey(o.code), JSON.stringify({ role: o.role, id: o.id, t: Date.now() })); } catch (_) {} }
+  const friendHere = o => !!(o.seen[other(o.role)] && Date.now() - o.seen[other(o.role)] < AWAY_AFTER);
+  const nextV = o => Math.max(Date.now(), ((o.mine && o.mine.v) || 0) + 1);
 
-  function send(msg) {
+  async function openRoom(code, create) {
+    onlineError('');
+    code = (code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (code.length !== 5) return onlineError('Room codes have 5 letters and numbers.');
+    let mqtt;
+    try { mqtt = await loadMqtt(); } catch (e) { return onlineError(e.message); }
+    leaveOnline();
+    const seat = create ? null : loadSeat(code);
+    const o = S.online = {
+      code, base: TOPIC_ROOT + code + '/',
+      role: create ? 'host' : seat ? seat.role : null, id: seat ? seat.id : randomId(),
+      mine: null, theirs: null, recs: { host: null, guest: null }, seen: {},
+      clients: [], connected: false, synced: false, slow: false, kicked: false,
+      gameNo: 0, me: create ? 1 : 2, timers: [], subscribed: 0,
+    };
+    if (create) { o.mine = { id: o.id, v: nextV(o), game: 0, moves: [], again: false }; saveSeat(o); }
+    history.replaceState(null, '', '?room=' + code);
+    S.mode = 'online';
+    S.game = new Game();
+    show('play');
+    $('room-code').textContent = code;
+    $('invite-msg').textContent = 'Send the link. You can leave this page, the game waits for you.';
+    render();
+
+    o.timers.push(setTimeout(() => { if (S.online === o && !o.synced) { o.slow = true; render(); } }, 8000));
+    o.timers.push(setInterval(() => { if (S.online === o) { publishSeen(o); render(); } }, SEEN_EVERY));
+    for (const url of BROKERS) {
+      const c = mqtt.connect(url, {
+        protocolVersion: 5, clean: true, reconnectPeriod: 2000, connectTimeout: 8000, keepalive: 30,
+        clientId: 'uttt_' + randomId(),
+      });
+      c.on('connect', () => {
+        if (S.online !== o) return c.end(true);
+        o.connected = true;
+        c.subscribe(o.base + '#', { qos: 1 }, err => {
+          if (err || S.online !== o) return;
+          o.subscribed++;
+          if (!o.syncTimer && !o.synced) o.syncTimer = setTimeout(() => finishSync(o), o.role === 'host' && o.mine && !o.mine.moves.length ? 400 : SYNC_WAIT);
+          if (o.synced) { publishMine(o, [c]); publishSeen(o, [c]); }
+        });
+        render();
+      });
+      c.on('message', (topic, payload) => { if (S.online === o) onRecord(o, topic.slice(o.base.length), payload); });
+      c.on('close', () => { if (S.online === o) { o.connected = o.clients.some(x => x.connected); render(); } });
+      c.on('error', () => {});
+      o.clients.push(c);
+    }
+  }
+
+  function onRecord(o, key, payload) {
+    let data;
+    try { data = JSON.parse(payload.toString()); } catch (_) { return; }
+    if (!data || typeof data !== 'object') return;
+    if (key === 'seen/host' || key === 'seen/guest') {
+      const role = key.slice(5);
+      if (data.id && (!o.recs[role] || o.recs[role].id === data.id)) o.seen[role] = Math.max(o.seen[role] || 0, +data.t || 0);
+      render();
+      return;
+    }
+    if (key !== 'host' && key !== 'guest') return;
+    if (!Array.isArray(data.moves) || typeof data.v !== 'number') return;
+    const cur = o.recs[key];
+    if (cur && data.v <= cur.v) return; // stale copy from the other broker
+    o.recs[key] = data;
+    if (o.synced) apply(o);
+  }
+
+  function finishSync(o) {
+    if (S.online !== o || o.synced) return;
+    const { host, guest } = o.recs;
+    if (!o.role) { // a new visitor: take the guest seat
+      if (!host && o.subscribed < o.clients.length && !o.waitedMore) {
+        o.waitedMore = true; // give the slower broker a chance before saying the room doesn't exist
+        o.syncTimer = setTimeout(() => finishSync(o), 4000);
+        return;
+      }
+      if (!host) {
+        show('menu'); selectMode('online');
+        onlineError(`No room called ${o.code}. Check the code with your friend.`);
+        return leaveOnline();
+      }
+      o.role = 'guest';
+      // An existing guest seat is taken over with its game, e.g. when the link was first
+      // opened inside a chat app and then again in the real browser.
+      o.mine = guest ? { ...guest, id: o.id, v: nextV(o) } : { id: o.id, v: nextV(o), game: host.game, moves: host.moves.slice(), again: false };
+      saveSeat(o);
+    } else {
+      const rec = o.recs[o.role];
+      if (rec && rec.id === o.id && (!o.mine || rec.v > o.mine.v)) o.mine = rec;
+      if (!o.mine) o.mine = { id: o.id, v: nextV(o), game: 0, moves: [], again: false };
+    }
+    o.synced = true;
+    o.recs[o.role] = o.mine;
+    publishMine(o);
+    publishSeen(o);
+    apply(o);
+  }
+
+  // Derive the game from both records.
+  function apply(o) {
+    const recMine = o.recs[o.role];
+    if (recMine && recMine !== o.mine) {
+      if (recMine.id !== o.id) { o.kicked = true; render(); return; }
+      if (recMine.v > o.mine.v) o.mine = recMine; // our own newer write echoed back
+    }
+    const t = o.recs[other(o.role)];
+    o.theirs = t || null;
+    let mine = o.mine, changed = false;
+    let n = Math.max(mine.game, t ? t.game : 0);
+    if (mine.game < n) { mine = { ...mine, game: n, moves: [], again: false }; changed = true; }
+    if (t && t.game === n && mine.again && t.again) { n++; mine = { ...mine, game: n, moves: [], again: false }; changed = true; }
+    const theirMoves = t && t.game === n ? t.moves : [];
+    let moves = mine.moves;
+    if (theirMoves.length > moves.length && isGame(theirMoves)) moves = theirMoves;
+    else if (!isGame(moves)) moves = isGame(theirMoves) ? theirMoves : [];
+    if (moves !== mine.moves) { mine = { ...mine, moves: moves.slice() }; changed = true; }
+    if (changed) { mine.v = nextV(o); o.mine = o.recs[o.role] = mine; publishMine(o); }
+    o.gameNo = n;
+    o.me = roleFor(o.role === 'host', n);
+    if (S.game.moves.join() !== moves.join()) S.game = Game.fromMoves(moves);
+    render();
+  }
+  function isGame(moves) { try { Game.fromMoves(moves); return true; } catch (_) { return false; } }
+
+  function publish(o, key, data, clients) {
+    const msg = JSON.stringify(data);
+    for (const c of clients || o.clients) {
+      if (!c.connected) continue;
+      c.publish(o.base + key, msg, { qos: 1, retain: true, properties: { messageExpiryInterval: EXPIRY_S } });
+    }
+  }
+  function publishMine(o, clients) { if (o.mine && o.role && !o.kicked) publish(o, o.role, o.mine, clients); }
+  function publishSeen(o, clients) {
+    if (!o.role || !o.synced || document.hidden) return;
+    o.seen[o.role] = Date.now();
+    publish(o, 'seen/' + o.role, { id: o.id, t: Date.now() }, clients);
+  }
+  function publishMove() {
     const o = S.online;
-    if (o && o.conn && o.conn.open) o.conn.send(msg);
+    o.mine = o.recs[o.role] = { ...o.mine, v: nextV(o), game: o.gameNo, moves: S.game.moves.slice(), again: false };
+    publishMine(o);
+  }
+  function requestRematch() {
+    const o = S.online;
+    if (!o || !o.synced || !o.theirs) return;
+    o.mine = o.recs[o.role] = { ...o.mine, v: nextV(o), again: true };
+    publishMine(o);
+    apply(o);
   }
 
   function leaveOnline() {
     const o = S.online;
     S.online = null;
-    if (o) { try { o.conn && o.conn.close(); } catch (_) {} try { o.peer && o.peer.destroy(); } catch (_) {} }
-    $('online-choose').hidden = false;
-    $('online-wait').hidden = true;
-    if (location.search) history.replaceState(null, '', location.pathname);
-  }
-
-  async function createRoom(attempt = 0) {
-    onlineError('');
-    let Peer;
-    try { Peer = await loadPeer(); } catch (e) { return onlineError(e.message); }
-    leaveOnline();
-    const code = randomCode();
-    const peer = new Peer(PEER_PREFIX + code);
-    const o = S.online = { peer, conn: null, host: true, code, gameNo: 0, me: 1, connected: false, everConnected: false };
-    $('online-choose').hidden = true;
-    $('online-wait').hidden = false;
-    $('room-code').textContent = '·····';
-    $('wait-msg').textContent = 'Opening a room…';
-    peer.on('open', () => {
-      if (S.online !== o) return;
-      $('room-code').textContent = code;
-      $('wait-msg').textContent = 'Waiting for your friend to join…';
-    });
-    peer.on('connection', conn => {
-      if (S.online !== o) return conn.close();
-      if (o.conn && o.conn.open) { conn.on('open', () => { conn.send({ t: 'full' }); setTimeout(() => conn.close(), 300); }); return; }
-      attachConn(o, conn);
-      conn.on('open', () => {
-        if (!o.everConnected) S.game = new Game();
-        o.connected = o.everConnected = true;
-        o.me = roleFor(true, o.gameNo);
-        conn.send({ t: 'hello', gameNo: o.gameNo, moves: S.game.moves });
-        S.mode = 'online';
-        show('play');
-        render();
-      });
-    });
-    peer.on('error', err => {
-      if (S.online !== o) return;
-      if (err.type === 'unavailable-id' && attempt < 3) return createRoom(attempt + 1);
-      peerError(err);
-    });
-  }
-
-  async function joinRoom(code) {
-    code = (code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    onlineError('');
-    if (code.length !== 5) return onlineError('Room codes have 5 letters and numbers.');
-    let Peer;
-    try { Peer = await loadPeer(); } catch (e) { return onlineError(e.message); }
-    leaveOnline();
-    const peer = new Peer();
-    const o = S.online = { peer, conn: null, host: false, code, gameNo: 0, me: 2, connected: false, everConnected: false };
-    S.mode = 'online';
-    S.game = new Game();
-    show('play');
-    render();
-    peer.on('open', () => {
-      if (S.online !== o) return;
-      const conn = peer.connect(PEER_PREFIX + code, { reliable: true });
-      attachConn(o, conn);
-    });
-    peer.on('error', err => {
-      if (S.online !== o) return;
-      if (err.type === 'peer-unavailable') {
-        show('menu'); selectMode('online');
-        onlineError(`No room called ${code}. Check the code with your friend.`);
-        leaveOnline();
-        return;
-      }
-      peerError(err);
-    });
-  }
-
-  function attachConn(o, conn) {
-    o.conn = conn;
-    conn.on('data', msg => { if (S.online === o) onMessage(o, msg); });
-    conn.on('close', () => {
-      if (S.online !== o || o.conn !== conn) return;
-      o.connected = false; o.wantRematch = o.theyRematch = false;
-      render();
-    });
-  }
-
-  function onMessage(o, msg) {
-    if (!msg || typeof msg !== 'object') return;
-    switch (msg.t) {
-      case 'hello': // guest receives the game from the host
-        o.gameNo = msg.gameNo | 0;
-        o.me = roleFor(false, o.gameNo);
-        try { S.game = Game.fromMoves(Array.isArray(msg.moves) ? msg.moves : []); } catch (_) { S.game = new Game(); }
-        o.connected = o.everConnected = true;
-        o.wantRematch = o.theyRematch = false;
-        history.replaceState(null, '', '?room=' + o.code);
-        render();
-        break;
-      case 'full':
-        show('menu'); selectMode('online');
-        onlineError('That room already has two players.');
-        leaveOnline();
-        break;
-      case 'move': {
-        const g = S.game;
-        if (msg.n !== g.moves.length || g.turn === o.me || !g.isLegal(msg.m)) { resync(o); break; }
-        g.play(msg.m);
-        render();
-        break;
-      }
-      case 'sync': // host asks guest to adopt its moves
-        if (!o.host) {
-          try { S.game = Game.fromMoves(msg.moves); o.gameNo = msg.gameNo | 0; o.me = roleFor(false, o.gameNo); render(); } catch (_) {}
-        }
-        break;
-      case 'rematch':
-        o.theyRematch = true;
-        if (o.wantRematch) newOnlineGame(o);
-        render();
-        break;
+    if (o) {
+      o.timers.forEach(t => { clearTimeout(t); clearInterval(t); });
+      clearTimeout(o.syncTimer);
+      for (const c of o.clients) { try { c.end(true); } catch (_) {} }
     }
-  }
-  function resync(o) {
-    if (o.host) send({ t: 'sync', gameNo: o.gameNo, moves: S.game.moves });
-  }
-  function requestRematch() {
-    const o = S.online;
-    if (!o || !o.connected) return;
-    o.wantRematch = true;
-    send({ t: 'rematch' });
-    if (o.theyRematch) newOnlineGame(o);
-    render();
-  }
-  function newOnlineGame(o) {
-    o.gameNo++;
-    o.me = roleFor(o.host, o.gameNo);
-    o.wantRematch = o.theyRematch = false;
-    S.game = new Game();
-  }
-  function peerError(err) {
-    const msg = {
-      'network': 'Lost the connection to the matchmaking server.',
-      'server-error': 'The matchmaking server is not answering. Try again in a minute.',
-      'browser-incompatible': 'This browser does not support online play.',
-      'webrtc': 'Could not connect to your friend directly. Try another network.',
-    }[err.type] || 'Online play hit a problem: ' + (err.message || err.type);
-    if (S.online && S.online.connected) { console.warn(err); return; }
-    show('menu'); selectMode('online');
-    onlineError(msg);
-    leaveOnline();
+    if (location.search) history.replaceState(null, '', location.pathname);
   }
   function selectMode(mode) {
     document.querySelectorAll('.mode').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
@@ -413,9 +438,17 @@
     $('online-setup').hidden = mode !== 'online';
   }
 
-  $('create-room').addEventListener('click', () => createRoom());
-  $('cancel-room').addEventListener('click', () => { leaveOnline(); onlineError(''); });
-  $('join-form').addEventListener('submit', e => { e.preventDefault(); joinRoom($('join-code').value); });
+  // Phones pause background tabs: say hello again as soon as we're back.
+  document.addEventListener('visibilitychange', () => {
+    const o = S.online;
+    if (!o || document.hidden) return;
+    for (const c of o.clients) if (!c.connected && !c.reconnecting) { try { c.reconnect(); } catch (_) {} }
+    publishSeen(o);
+    render();
+  });
+
+  $('create-room').addEventListener('click', () => openRoom(randomCode(), true));
+  $('join-form').addEventListener('submit', e => { e.preventDefault(); openRoom($('join-code').value, false); });
   $('join-code').addEventListener('input', e => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); });
   $('share-link').addEventListener('click', async () => {
     const o = S.online; if (!o) return;
@@ -423,11 +456,11 @@
     const text = `Play Ultimate Tic-Tac-Toe with me! Room ${o.code}`;
     try {
       if (navigator.share) await navigator.share({ title: 'Ultimate Tic-Tac-Toe', text, url });
-      else { await navigator.clipboard.writeText(url); $('wait-msg').textContent = 'Link copied. Send it to your friend.'; }
+      else { await navigator.clipboard.writeText(url); $('invite-msg').textContent = 'Link copied. Send it to your friend.'; }
     } catch (_) { /* share sheet closed */ }
   });
 
-  // Opened from an invite link?
+  // Opened from an invite link, or reloaded during a game?
   const room = new URLSearchParams(location.search).get('room');
-  if (room) { selectMode('online'); joinRoom(room); }
+  if (room) { selectMode('online'); openRoom(room, false); }
 })();

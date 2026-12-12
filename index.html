@@ -44,21 +44,12 @@
 
   <section id="online-setup" class="panel" hidden>
     <h2>Online</h2>
-    <div id="online-choose">
-      <button class="primary" id="create-room">Create a room</button>
-      <p class="or">or join a friend's room</p>
-      <form id="join-form" class="join">
-        <input id="join-code" maxlength="5" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Room code" />
-        <button class="primary" type="submit">Join</button>
-      </form>
-    </div>
-    <div id="online-wait" hidden>
-      <p>Your room code</p>
-      <p class="code" id="room-code">·····</p>
-      <button class="primary" id="share-link">Share invite link</button>
-      <p class="hint" id="wait-msg">Waiting for your friend to join…</p>
-      <button class="ghost" id="cancel-room">Cancel</button>
-    </div>
+    <button class="primary" id="create-room">Create a room</button>
+    <p class="or">or join a friend's room</p>
+    <form id="join-form" class="join">
+      <input id="join-code" maxlength="5" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Room code" />
+      <button class="primary" type="submit">Join</button>
+    </form>
     <p class="hint error" id="online-error" role="alert"></p>
   </section>
 
@@ -73,6 +64,11 @@
     <button class="icon-btn" id="rules-open-2" aria-label="How to play">?</button>
   </header>
   <div class="players" id="players"></div>
+  <div class="invite" id="invite" hidden>
+    <p>Room <b class="code" id="room-code"></b></p>
+    <button class="primary" id="share-link">Invite a friend</button>
+    <p class="hint" id="invite-msg">Send the link. You can leave this page, the game waits for you.</p>
+  </div>
   <div class="big" id="board" role="grid" aria-label="Board"></div>
   <div class="actions">
     <button class="ghost" id="undo">Undo</button>
