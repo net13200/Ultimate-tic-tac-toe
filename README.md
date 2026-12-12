@@ -29,7 +29,7 @@ Records travel over two kinds of free public relay at the same time:
 
 Presence messages tell each side whether the other is on the page, so the game can say "friend is away" and send turn alerts only when they're not looking. Turn alerts are posted to a private ntfy topic that the friend subscribes to in the ntfy app.
 
-Opening the invite in a second browser (say, WhatsApp's built-in one and then Safari) moves the seat there. Anyone who knows a room code could watch that game, so don't put secrets in it.
+If the phone reloads the page or relaunches the home-screen app, the game you had open reopens by itself. Safari, a home-screen app and WhatsApp's built-in browser each keep their own storage, so opening a full room from another one asks **Which player are you?** and moves your seat there; the device that had the seat offers **That's me, play here** to take it back. Anyone who knows a room code could watch that game, so don't put secrets in it.
 
 The MQTT client is vendored in `vendor/mqtt.min.js` ([MQTT.js](https://github.com/mqttjs/MQTT.js), MIT). The deploy workflow stamps `?v=<commit>` onto the scripts so phones always load fresh code.
 

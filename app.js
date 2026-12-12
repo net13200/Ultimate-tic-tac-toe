@@ -88,21 +88,22 @@
       const here = o.theirs && friendHere(o);
       const friend = `Friend<i class="presence${here ? ' here' : ''}" title="${here ? 'On the page now' : 'Away'}"></i>`;
       if (o.me === 1) { p1 = 'You'; p2 = friend; } else { p1 = friend; p2 = 'You'; }
-      if (o.kicked) text = 'You joined this game on another device';
+      if (o.kicked) text = o.role ? 'This seat is now played on another device' : 'Which player are you?';
       else if (!o.synced) text = o.slow ? 'Still connecting… check your internet' : 'Connecting…';
       else if (!o.theirs) text = 'Waiting for your friend…';
       else if (g.winner === 3) text = "It's a draw";
       else if (g.winner) text = g.winner === o.me ? 'You win! 🎉' : 'Your friend wins';
       else text = g.turn === o.me ? `Your turn${anywhere}` : (here ? "Friend's turn" : "Friend's turn · friend is away");
       if (o.theirs && g.winner) {
-        if (o.theirs.again && !o.mine.again) text += ' · friend wants a rematch';
-        else if (o.mine.again) text += ' · waiting for friend';
+        if (o.theirs.again && !(o.mine && o.mine.again)) text += ' · friend wants a rematch';
+        else if (o.mine && o.mine.again) text += ' · waiting for friend';
       }
       if (o.synced && Date.now() - o.opened > 6000 && !o.transports.some(t => t.connected)) text += '<small>offline · will sync when back</small>';
     }
     $('status').innerHTML = text;
     $('alerts-open').hidden = !(S.mode === 'online' && S.online && S.online.synced && !S.online.kicked);
     if (S.mode === 'online' && S.online) $('alerts-open').classList.toggle('on', !!(S.online.mine && S.online.mine.alert));
+    $('reclaim').hidden = !(S.mode === 'online' && S.online && S.online.kicked);
     $('invite').hidden = !(S.mode === 'online' && S.online && S.online.synced && !S.online.theirs);
     $('players').innerHTML =
       `<span class="chip x${!g.winner && g.turn === 1 ? ' turn' : ''}">X <span>${p1}</span></span>` +
@@ -219,7 +220,10 @@
 
   $('back').addEventListener('click', () => {
     S.aiToken++; S.thinking = false;
-    if (S.mode === 'online') { leaveOnline(); selectMode('online'); }
+    if (S.mode === 'online') {
+      try { localStorage.removeItem('uttt-resume'); } catch (_) {}
+      leaveOnline(); selectMode('online');
+    }
     show('menu');
   });
   $('undo').addEventListener('click', undo);
@@ -393,6 +397,7 @@
       o.synced = true; // we have our own copy: show it right away
     }
     history.replaceState(null, '', '?room=' + code);
+    try { localStorage.setItem('uttt-resume', code); } catch (_) {}
     S.mode = 'online';
     S.game = new Game();
     show('play');
@@ -453,20 +458,47 @@
       onlineError(`No room called ${o.code}. Check the code with your friend.`);
       return leaveOnline();
     }
-    // Take the guest seat. An existing one is taken over with its game, e.g. when the link
-    // was first opened inside a chat app and then again in the real browser.
-    o.role = 'guest';
-    o.mine = guest ? { ...guest, id: o.id, v: Math.max(Date.now(), guest.v + 1), alert: null }
-                   : { id: o.id, v: Date.now(), game: host.game, moves: host.moves.slice(), again: false };
-    o.recs.guest = o.mine;
-    o.synced = true;
-    saveRoom(o);
-    for (const t of o.transports) if (t.ready) transportReady(o, t);
-    if (!guest) sendAlert(o, 'Your friend joined. Your move!');
-    apply(o);
+    // Both seats taken: this is someone coming back from another browser (Safari, the
+    // home-screen app and WhatsApp's browser each keep their own storage). Ask who they are.
+    if (guest) { o.synced = true; o.kicked = true; render(); askSeat(o); return; }
+    takeSeat(o, 'guest');
+    sendAlert(o, 'Your friend joined. Your move!');
   }
 
+  // Sit in a seat, taking its game along. The device that had it shows the seat picker.
+  function takeSeat(o, role) {
+    const rec = o.recs[role], host = o.recs.host;
+    o.role = role;
+    o.kicked = false;
+    o.mine = rec ? { ...rec, id: o.id, v: Math.max(Date.now(), rec.v + 1), alert: null }
+                 : { id: o.id, v: Date.now(), game: host ? host.game : 0, moves: host ? host.moves.slice() : [], again: false };
+    o.recs[role] = o.mine;
+    o.synced = true;
+    o.published = new Set();
+    saveRoom(o);
+    for (const t of o.transports) if (t.ready) transportReady(o, t);
+    apply(o);
+  }
+  function askSeat(o) {
+    const d = derive({ host: o.recs.host, guest: o.recs.guest }, 'host') || { n: 0, moves: [] };
+    const hostMark = MARK[roleFor(true, d.n)], guestMark = MARK[roleFor(false, d.n)];
+    $('seat-host').innerHTML = `I created this room<small>plays ${hostMark} this game</small>`;
+    $('seat-guest').innerHTML = `I was invited<small>plays ${guestMark} this game</small>`;
+    $('seat-code').textContent = o.code;
+    if (!$('seat').open) $('seat').showModal();
+  }
+  $('seat-host').addEventListener('click', () => { $('seat').close(); if (S.online) takeSeat(S.online, 'host'); });
+  $('seat-guest').addEventListener('click', () => { $('seat').close(); if (S.online) takeSeat(S.online, 'guest'); });
+  $('reclaim').addEventListener('click', () => { if (S.online) askSeat(S.online); });
+
+
   function apply(o) {
+    if (!o.role) { // watching without a seat
+      const d = derive(o.recs, 'host');
+      if (d && S.game.moves.join() !== d.moves.join()) S.game = Game.fromMoves(d.moves);
+      render();
+      return;
+    }
     const recMine = o.recs[o.role];
     if (recMine && recMine.id !== o.id) { o.kicked = true; saveRoom(o); render(); return; }
     if (recMine && recMine.v > o.mine.v) o.mine = recMine;
@@ -700,6 +732,9 @@
 
   // Opened from an invite link, or reloaded during a game?
   const room = new URLSearchParams(location.search).get('room');
+  // If the phone reloaded the page (or relaunched the home-screen app) mid-game, go straight back.
+  const resume = (() => { try { return localStorage.getItem('uttt-resume'); } catch (_) { return null; } })();
   if (room) { selectMode('online'); openRoom(room, false); }
+  else if (resume && loadRoom(resume)) { selectMode('online'); openRoom(resume, false); }
   else renderGames();
 })();

@@ -78,6 +78,7 @@
   <div class="big" id="board" role="grid" aria-label="Board"></div>
   <p class="toast" id="toast" role="status" hidden></p>
   <div class="actions">
+    <button class="primary" id="reclaim" hidden>That's me, play here</button>
     <button class="ghost" id="undo">Undo</button>
     <button class="primary" id="again">New game</button>
   </div>
@@ -93,6 +94,16 @@
     <li>Win 3 small boards in a row to win the game. A full small board with no winner counts for nobody.</li>
   </ol>
   <form method="dialog"><button class="primary">Got it</button></form>
+</dialog>
+
+<dialog id="seat">
+  <h2>Which player are you?</h2>
+  <p>Room <b id="seat-code"></b> already has two players. If you're coming back from another browser or app, pick your seat and keep playing here.</p>
+  <div class="seat-choices">
+    <button class="mode" id="seat-host"></button>
+    <button class="mode" id="seat-guest"></button>
+  </div>
+  <form method="dialog"><button class="ghost">Just watch</button></form>
 </dialog>
 
 <dialog id="alerts">

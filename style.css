@@ -194,3 +194,6 @@ dialog ol small { display: block; margin-top: 2px; }
 .ghost.tiny { padding: 2px 12px; font-size: .9rem; flex: none; height: auto; line-height: 1.6; }
 .switch { display: flex; gap: 8px; align-items: flex-start; }
 .switch input { width: 20px; height: 20px; margin-top: 2px; accent-color: var(--ink); flex: none; }
+.seat-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+.seat-choices .mode { border-color: var(--line); font-weight: 800; }
+.seat-choices small { display: block; font-weight: 600; }
