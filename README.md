@@ -8,7 +8,7 @@ Play it at **https://net13200.github.io/Ultimate-tic-tac-toe/**
 
 - **Vs computer**: Easy (mostly random), Medium and Hard (Monte Carlo tree search, run in a Web Worker so the page stays responsive). Pick X (first) or O (second). Undo takes back your last move and the computer's reply.
 - **2 players**: take turns on one device, with undo.
-- **Online**: one player creates a room and shares the 5-letter code or the invite link (`?room=CODE`); the friend opens it and the game starts. Players swap X and O on every rematch. Either player can leave, reload or lose signal and come back to the same game.
+- **Online, at your own pace**: create a room and share the 5-letter code or the invite link (`?room=CODE`). You don't need to play at the same time: take your turn whenever you like, and the menu's **Your games** list shows where it's your turn. When you're both on the page, moves appear instantly and a green dot shows your friend is there. Optional **turn alerts** (🔔) push a notification through the free [ntfy](https://ntfy.sh) app when it's your turn, even with the page closed. Players swap X and O on every rematch.
 
 ## Rules
 
@@ -20,11 +20,18 @@ Play it at **https://net13200.github.io/Ultimate-tic-tac-toe/**
 
 ## How online play works
 
-There is no game server of our own. Both players connect to two free public MQTT brokers (`broker.emqx.io` and `broker.hivemq.com`) over secure WebSockets, which work on any network, mobile data included. Each player keeps one retained record on the brokers (their seat id and the move list) and only ever writes their own; the game is worked out from both records, with every move checked against the rules.
+There is no game server of our own. Each player keeps one record per room (their seat id and the move list) and only ever writes their own; the game is worked out from both records, with every move checked against the rules. Each phone keeps its own copy too, so nothing is lost if a relay forgets.
 
-Because the game lives on the brokers, nobody has to stay on the page: the host can share the link and switch apps, a player can reload or lose signal, and the game picks up where it was. Opening the invite in a second browser (say, WhatsApp's built-in one and then Safari) moves the seat there. Rooms expire after 3 days. Anyone who knows a room code could watch that game, so don't put secrets in it.
+Records travel over two kinds of free public relay at the same time:
 
-The MQTT client is vendored in `vendor/mqtt.min.js` ([MQTT.js](https://github.com/mqttjs/MQTT.js), MIT).
+- **[ntfy.sh](https://ntfy.sh)** over plain HTTPS on port 443, which gets through nearly any network. It caches messages for 12 hours; whenever you open the game your record is posted again, so the cache doesn't run dry.
+- **Public MQTT brokers** (`broker.emqx.io`, `broker.hivemq.com`) over secure WebSockets, for instant moves and presence. Records are kept for 7 days.
+
+Presence messages tell each side whether the other is on the page, so the game can say "friend is away" and send turn alerts only when they're not looking. Turn alerts are posted to a private ntfy topic that the friend subscribes to in the ntfy app.
+
+Opening the invite in a second browser (say, WhatsApp's built-in one and then Safari) moves the seat there. Anyone who knows a room code could watch that game, so don't put secrets in it.
+
+The MQTT client is vendored in `vendor/mqtt.min.js` ([MQTT.js](https://github.com/mqttjs/MQTT.js), MIT). The deploy workflow stamps `?v=<commit>` onto the scripts so phones always load fresh code.
 
 ## Files
 

@@ -160,3 +160,37 @@ dialog form { text-align: center; }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* ---------- Async online ---------- */
+.status small { display: block; font-size: .8rem; font-weight: 600; opacity: .7; }
+.status { flex-direction: column; }
+.presence { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #c9c2d6; margin-left: 6px; vertical-align: middle; }
+.presence.here { background: #2fae64; box-shadow: 0 0 0 3px rgba(47,174,100,.25); animation: breathe 2s ease-in-out infinite; }
+@keyframes breathe { 50% { box-shadow: 0 0 0 5px rgba(47,174,100,.1); } }
+#alerts-open { font-size: 1.1rem; filter: grayscale(1); opacity: .7; }
+#alerts-open.on { filter: none; opacity: 1; }
+.toast {
+  position: fixed; left: 50%; bottom: max(24px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+  background: var(--ink); color: #fff; padding: 8px 18px; border-radius: 999px; font-weight: 600; margin: 0;
+  box-shadow: 0 8px 24px rgba(58,46,92,.3); z-index: 10; white-space: nowrap; animation: pop .2s ease-out;
+}
+.games-box { width: 100%; margin-top: 6px; border-top: 2px dashed var(--line); padding-top: 10px; }
+.games-box h3 { margin: 0 0 6px; text-align: center; font-size: 1.05rem; }
+.games { list-style: none; margin: 0 0 6px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.games li { display: flex; gap: 6px; }
+.game-open {
+  flex: 1; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px;
+  border: 2px solid var(--line); background: #faf8fd; border-radius: 14px; padding: 6px 12px; text-align: left;
+}
+.game-open b { letter-spacing: .12em; }
+.game-open small { opacity: .6; }
+.game-open.yours { border-color: var(--x); background: #fff3f6; }
+.game-open.yours span { color: var(--x); font-weight: 800; }
+.game-del { border: 0; background: none; font-size: 1.3rem; opacity: .45; padding: 0 6px; }
+dialog p { margin: 0 0 10px; line-height: 1.35; }
+dialog ol small { display: block; margin-top: 2px; }
+.topic { display: flex; align-items: center; gap: 8px; margin: 4px 0; flex-wrap: wrap; }
+.topic code { background: #f1ecf8; padding: 3px 8px; border-radius: 8px; font-size: .9rem; word-break: break-all; }
+.ghost.tiny { padding: 2px 12px; font-size: .9rem; flex: none; height: auto; line-height: 1.6; }
+.switch { display: flex; gap: 8px; align-items: flex-start; }
+.switch input { width: 20px; height: 20px; margin-top: 2px; accent-color: var(--ink); flex: none; }

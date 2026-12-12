@@ -1,4 +1,4 @@
-importScripts('game.js');
+importScripts('game.js' + self.location.search);
 self.onmessage = e => {
   const { id, moves, level } = e.data;
   const g = UTTT.Game.fromMoves(moves);

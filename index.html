@@ -12,7 +12,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;800&display=swap" rel="stylesheet" />
-<link rel="stylesheet" href="style.css" />
+<link rel="stylesheet" href="style.css?v=__V__" />
 </head>
 <body>
 
@@ -51,6 +51,11 @@
       <button class="primary" type="submit">Join</button>
     </form>
     <p class="hint error" id="online-error" role="alert"></p>
+    <div id="games-box" class="games-box" hidden>
+      <h3>Your games</h3>
+      <ul id="games" class="games"></ul>
+      <p class="hint">Take your turns whenever you like. Games keep for days.</p>
+    </div>
   </section>
 
   <button class="ghost rules-btn" id="rules-open">How to play</button>
@@ -61,6 +66,7 @@
   <header class="bar">
     <button class="icon-btn" id="back" aria-label="Back to menu">←</button>
     <div class="status" id="status" role="status" aria-live="polite"></div>
+    <button class="icon-btn" id="alerts-open" aria-label="Turn alerts" hidden>🔔</button>
     <button class="icon-btn" id="rules-open-2" aria-label="How to play">?</button>
   </header>
   <div class="players" id="players"></div>
@@ -70,6 +76,7 @@
     <p class="hint" id="invite-msg">Send the link. You can leave this page, the game waits for you.</p>
   </div>
   <div class="big" id="board" role="grid" aria-label="Board"></div>
+  <p class="toast" id="toast" role="status" hidden></p>
   <div class="actions">
     <button class="ghost" id="undo">Undo</button>
     <button class="primary" id="again">New game</button>
@@ -88,7 +95,22 @@
   <form method="dialog"><button class="primary">Got it</button></form>
 </dialog>
 
-<script src="game.js"></script>
-<script src="app.js"></script>
+<dialog id="alerts">
+  <h2>Turn alerts</h2>
+  <p>Get a notification on your phone when it's your turn, even with this page closed.</p>
+  <ol>
+    <li>Install the free <b>ntfy</b> app: <a href="https://apps.apple.com/app/ntfy/id1625396347" target="_blank" rel="noopener">iPhone</a> · <a href="https://play.google.com/store/apps/details?id=io.heckel.ntfy" target="_blank" rel="noopener">Android</a></li>
+    <li>In the app, tap <b>+</b> and subscribe to this topic:
+      <div class="topic"><code id="alert-topic"></code><button type="button" class="ghost tiny" id="alert-copy">Copy</button></div>
+      <small>Or <a id="alert-sub" target="_blank" rel="noopener">subscribe on the web</a>.</small></li>
+    <li><label class="switch"><input type="checkbox" id="alerts-on" /> Send my turns to this topic</label></li>
+  </ol>
+  <p id="browser-row"><label class="switch"><input type="checkbox" id="browser-on" /> Also notify me in this browser while the page is open in the background</label></p>
+  <p class="hint">The topic is private to you: keep it to yourself. Alerts go out only when you're not on the page.</p>
+  <form method="dialog"><button class="primary">Done</button></form>
+</dialog>
+
+<script src="game.js?v=__V__"></script>
+<script src="app.js?v=__V__"></script>
 </body>
 </html>
